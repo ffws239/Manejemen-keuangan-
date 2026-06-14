@@ -1,0 +1,432 @@
+```react
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { 
+  Home, DollarSign, PieChart, Target, CreditCard, Settings as SettingsIcon, 
+  LogOut, Plus, Trash2, Edit2, Upload, Bell, Menu, X, Download, UploadCloud, 
+  Moon, Sun, Printer, FileText, CheckCircle
+} from 'lucide-react';
+
+// --- UTILITIES & CONFIG ---
+const formatIDR = (num) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(num || 0);
+const generateId = () => Math.random().toString(36).substr(2, 9);
+const formatDate = (dateString) => new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(new Date(dateString));
+
+// --- SIMULATED HASHING ---
+const hashPassword = (password) => btoa(password + "_finance_salt"); // Basic simulation
+
+// --- PWA INJECTOR ---
+const injectPWA = () => {
+  if (typeof document === 'undefined') return;
+  
+  // Inject Manifest
+  const manifest = {
+    name: "Pengelola Keuangan Pribadi",
+    short_name: "Keuanganku",
+    description: "Aplikasi PWA Pengelola Keuangan Pribadi",
+    start_url: ".",
+    display: "standalone",
+    background_color: "#ffffff",
+    theme_color: "#3b82f6",
+    icons: [
+      { src: "https://cdn-icons-png.flaticon.com/512/3144/3144883.png", sizes: "512x512", type: "image/png" },
+      { src: "https://cdn-icons-png.flaticon.com/512/3144/3144883.png", sizes: "192x192", type: "image/png" }
+    ]
+  };
+  const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+  const manifestUrl = URL.createObjectURL(manifestBlob);
+  let link = document.querySelector('link[rel="manifest"]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'manifest';
+    document.head.appendChild(link);
+  }
+  link.href = manifestUrl;
+
+  // Inject Service Worker (Caching minimal for offline mode support indicator)
+  const swCode = `
+    const CACHE_NAME = 'finance-pwa-v1';
+    self.addEventListener('install', (e) => self.skipWaiting());
+    self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+    self.addEventListener('fetch', (e) => {
+      e.respondWith(fetch(e.request).catch(() => new Response('Offline Mode Aktif. Beberapa fitur mungkin terbatas.')));
+    });
+  `;
+  const swBlob = new Blob([swCode], { type: 'application/javascript' });
+  const swUrl = URL.createObjectURL(swBlob);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register(swUrl).catch(console.error);
+  }
+};
+
+// --- COMPONENTS ---
+
+// Toast Notification
+const Toast = ({ message, type = 'success', onClose }) => {
+  useEffect(() => {
+    const timer = setTimeout(onClose, 3000);
+    return () => clearTimeout(timer);
+  }, [onClose]);
+
+  const bg = type === 'error' ? 'bg-red-500' : type === 'warning' ? 'bg-yellow-500' : 'bg-green-500';
+  return (
+    <div className={`fixed bottom-4 right-4 ${bg} text-white px-4 py-3 rounded shadow-lg z-50 flex items-center space-x-2 animate-bounce`}>
+      <span>{message}</span>
+      <button onClick={onClose}><X size={16} /></button>
+    </div>
+  );
+};
+
+// Modal Wrapper
+const Modal = ({ isOpen, onClose, title, children }) => {
+  if (!isOpen) return null;
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center sticky top-0 bg-white dark:bg-gray-800 z-10">
+          <h2 className="text-xl font-bold text-gray-800 dark:text-white">{title}</h2>
+          <button onClick={onClose} className="text-gray-500 hover:text-gray-700 dark:text-gray-400"><X size={20} /></button>
+        </div>
+        <div className="p-4 overflow-y-auto">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Main App Component
+export default function App() {
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [route, setRoute] = useState('login');
+  const [toast, setToast] = useState(null);
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+
+  // Application Data States (Scoped to current user)
+  const [transactions, setTransactions] = useState([]);
+  const [savings, setSavings] = useState([]);
+  const [debts, setDebts] = useState([]);
+  const [goals, setGoals] = useState([]);
+  
+  const showToast = (message, type = 'success') => setToast({ message, type });
+
+  // Init
+  useEffect(() => {
+    injectPWA();
+    const storedUsers = JSON.parse(localStorage.getItem('finance_users') || '[]');
+    setUsers(storedUsers);
+    
+    const activeUser = JSON.parse(localStorage.getItem('finance_active_user'));
+    if (activeUser) {
+      setCurrentUser(activeUser);
+      setRoute('dashboard');
+    }
+
+    const theme = localStorage.getItem('finance_theme');
+    if (theme === 'dark') setIsDarkMode(true);
+
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Sync dark mode
+  useEffect(() => {
+    if (isDarkMode) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('finance_theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('finance_theme', 'light');
+    }
+  }, [isDarkMode]);
+
+  // Load user data when user changes
+  useEffect(() => {
+    if (currentUser) {
+      const uid = currentUser.id;
+      setTransactions(JSON.parse(localStorage.getItem(`data_tx_${uid}`) || '[]'));
+      setSavings(JSON.parse(localStorage.getItem(`data_sv_${uid}`) || '[]'));
+      setDebts(JSON.parse(localStorage.getItem(`data_db_${uid}`) || '[]'));
+      setGoals(JSON.parse(localStorage.getItem(`data_gl_${uid}`) || '[]'));
+    }
+  }, [currentUser]);
+
+  // Save data effect hooks
+  const saveUserData = (key, data, setter) => {
+    setter(data);
+    if (currentUser) {
+      localStorage.setItem(`data_${key}_${currentUser.id}`, JSON.stringify(data));
+    }
+  };
+
+  // --- AUTHENTICATION ---
+  const handleRegister = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = fd.get('name');
+    const email = fd.get('email');
+    const password = fd.get('password');
+
+    if (users.find(u => u.email === email)) {
+      return showToast('Email sudah terdaftar!', 'error');
+    }
+
+    const newUser = { id: generateId(), name, email, password: hashPassword(password), budget: 5000000 };
+    const updatedUsers = [...users, newUser];
+    setUsers(updatedUsers);
+    localStorage.setItem('finance_users', JSON.stringify(updatedUsers));
+    showToast('Registrasi berhasil. Silakan login.');
+    setRoute('login');
+  };
+
+  const handleLogin = (e) => {
+    e.preventDefault();
+    const email = e.target.email.value;
+    const password = e.target.password.value;
+    
+    const user = users.find(u => u.email === email && u.password === hashPassword(password));
+    if (user) {
+      setCurrentUser(user);
+      localStorage.setItem('finance_active_user', JSON.stringify(user));
+      setRoute('dashboard');
+      showToast('Login berhasil!');
+    } else {
+      showToast('Email atau password salah!', 'error');
+    }
+  };
+
+  const handleLogout = () => {
+    setCurrentUser(null);
+    localStorage.removeItem('finance_active_user');
+    setRoute('login');
+  };
+
+  // --- RENDER HELPERS ---
+  const Wrapper = ({ children }) => (
+    <div className={`min-h-screen ${isDarkMode ? 'dark' : ''}`}>
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-sans transition-colors duration-200">
+        {isOffline && (
+          <div className="bg-yellow-500 text-white text-center py-1 text-sm font-semibold">
+            Mode Offline: Perubahan akan disimpan secara lokal.
+          </div>
+        )}
+        {children}
+      </div>
+      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+    </div>
+  );
+
+  // --- VIEWS ---
+
+  if (route === 'login' || route === 'register') {
+    return (
+      <Wrapper>
+        <div className="flex items-center justify-center min-h-screen p-4">
+          <div className="bg-white dark:bg-gray-800 p-8 rounded-xl shadow-xl w-full max-w-md">
+            <div className="flex justify-center mb-6">
+              <div className="bg-blue-600 p-3 rounded-full text-white">
+                <PieChart size={32} />
+              </div>
+            </div>
+            <h1 className="text-2xl font-bold text-center mb-6 dark:text-white">
+              {route === 'login' ? 'Masuk Keuanganku' : 'Daftar Akun Baru'}
+            </h1>
+            <form onSubmit={route === 'login' ? handleLogin : handleRegister} className="space-y-4">
+              {route === 'register' && (
+                <div>
+                  <label className="block text-sm font-medium mb-1">Nama Lengkap</label>
+                  <input type="text" name="name" required className="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 focus:ring-2 focus:ring-blue-500 outline-none" />
+                </div>
+              )}
+              <div>
+                <label className="block text-sm font-medium mb-1">Email</label>
+                <input type="email" name="email" required className="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 focus:ring-2 focus:ring-blue-500 outline-none" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Password</label>
+                <input type="password" name="password" required minLength="6" className="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 focus:ring-2 focus:ring-blue-500 outline-none" />
+              </div>
+              <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded transition">
+                {route === 'login' ? 'Masuk' : 'Daftar'}
+              </button>
+            </form>
+            <div className="mt-4 text-center text-sm">
+              {route === 'login' ? (
+                <p>Belum punya akun? <button onClick={() => setRoute('register')} className="text-blue-500 hover:underline">Daftar</button></p>
+              ) : (
+                <p>Sudah punya akun? <button onClick={() => setRoute('login')} className="text-blue-500 hover:underline">Masuk</button></p>
+              )}
+            </div>
+          </div>
+        </div>
+      </Wrapper>
+    );
+  }
+
+  // --- MAIN APP LAYOUT ---
+  const menuItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: Home },
+    { id: 'transactions', label: 'Transaksi', icon: DollarSign },
+    { id: 'savings', label: 'Tabungan', icon: Target },
+    { id: 'debts', label: 'Hutang & Piutang', icon: CreditCard },
+    { id: 'goals', label: 'Target Keuangan', icon: Target },
+    { id: 'reports', label: 'Laporan', icon: FileText },
+    { id: 'settings', label: 'Pengaturan', icon: SettingsIcon },
+  ];
+
+  return (
+    <Wrapper>
+      <div className="flex h-screen overflow-hidden">
+        {/* Sidebar (Desktop) & Drawer (Mobile) */}
+        <aside className="hidden md:flex flex-col w-64 bg-white dark:bg-gray-800 border-r dark:border-gray-700 shadow-sm">
+          <div className="p-4 border-b dark:border-gray-700 flex items-center space-x-3">
+            <PieChart className="text-blue-600" size={28} />
+            <span className="text-xl font-bold dark:text-white">Keuanganku</span>
+          </div>
+          <div className="flex-1 overflow-y-auto py-4">
+            <nav className="space-y-1 px-2">
+              {menuItems.map(item => (
+                <button key={item.id} onClick={() => setRoute(item.id)} className={`w-full flex items-center space-x-3 px-3 py-2 rounded-lg transition ${route === item.id ? 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-100' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'}`}>
+                  <item.icon size={20} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+          </div>
+          <div className="p-4 border-t dark:border-gray-700">
+            <button onClick={handleLogout} className="w-full flex items-center justify-center space-x-2 text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/40 py-2 rounded-lg transition">
+              <LogOut size={20} />
+              <span>Keluar</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Mobile Navigation (Bottom Bar) */}
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white dark:bg-gray-800 border-t dark:border-gray-700 z-40 flex justify-around p-2 pb-safe">
+            {[menuItems[0], menuItems[1], menuItems[2], menuItems[5], menuItems[6]].map(item => (
+               <button key={item.id} onClick={() => setRoute(item.id)} className={`flex flex-col items-center p-2 rounded-lg ${route === item.id ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>
+                  <item.icon size={24} />
+                  <span className="text-[10px] mt-1">{item.label}</span>
+               </button>
+            ))}
+        </nav>
+
+        {/* Main Content Area */}
+        <main className="flex-1 flex flex-col h-screen overflow-hidden pb-16 md:pb-0">
+          {/* Header */}
+          <header className="bg-white dark:bg-gray-800 border-b dark:border-gray-700 p-4 flex justify-between items-center z-10 shadow-sm">
+            <h2 className="text-xl font-bold capitalize">{menuItems.find(m => m.id === route)?.label || route}</h2>
+            <div className="flex items-center space-x-4">
+              <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700">
+                {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
+              </button>
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center font-bold">
+                  {currentUser?.name.charAt(0).toUpperCase()}
+                </div>
+                <span className="hidden sm:block text-sm font-medium">{currentUser?.name}</span>
+              </div>
+            </div>
+          </header>
+
+          {/* Dynamic Content */}
+          <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-gray-50 dark:bg-gray-900">
+            {route === 'dashboard' && <DashboardView transactions={transactions} savings={savings} budget={currentUser?.budget} debts={debts} />}
+            {route === 'transactions' && <TransactionsView data={transactions} onSave={(d) => saveUserData('tx', d, setTransactions)} userBudget={currentUser?.budget} showToast={showToast} />}
+            {route === 'savings' && <SavingsView data={savings} onSave={(d) => saveUserData('sv', d, setSavings)} showToast={showToast} />}
+            {route === 'debts' && <DebtsView data={debts} onSave={(d) => saveUserData('db', d, setDebts)} showToast={showToast} />}
+            {route === 'goals' && <GoalsView data={goals} onSave={(d) => saveUserData('gl', d, setGoals)} showToast={showToast} />}
+            {route === 'reports' && <ReportsView transactions={transactions} />}
+            {route === 'settings' && <SettingsView user={currentUser} users={users} setUsers={setUsers} saveUser={(u) => { setCurrentUser(u); localStorage.setItem('finance_active_user', JSON.stringify(u)); }} showToast={showToast} />}
+          </div>
+        </main>
+      </div>
+    </Wrapper>
+  );
+}
+
+// ==========================================
+// VIEW COMPONENTS
+// ==========================================
+
+function DashboardView({ transactions, savings, budget, debts }) {
+  const currentMonth = new Date().getMonth();
+  const currentYear = new Date().getFullYear();
+
+  const monthlyTx = transactions.filter(t => {
+    const d = new Date(t.date);
+    return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+  });
+
+  const income = monthlyTx.filter(t => t.type === 'income').reduce((acc, curr) => acc + curr.amount, 0);
+  const expense = monthlyTx.filter(t => t.type === 'expense').reduce((acc, curr) => acc + curr.amount, 0);
+  const totalSavings = savings.reduce((acc, curr) => acc + curr.current, 0);
+  const balance = transactions.reduce((acc, curr) => curr.type === 'income' ? acc + curr.amount : acc - curr.amount, 0);
+  const budgetUsage = expense > 0 && budget > 0 ? (expense / budget) * 100 : 0;
+
+  // Simple Chart Data
+  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+  const chartData = Array.from({ length: daysInMonth }, (_, i) => {
+    const day = i + 1;
+    const exp = monthlyTx.filter(t => t.type === 'expense' && new Date(t.date).getDate() === day).reduce((a, b) => a + b.amount, 0);
+    return { day, expense: exp };
+  });
+  const maxChartVal = Math.max(...chartData.map(d => d.expense), 1);
+
+  return (
+    <div className="space-y-6">
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          { title: 'Total Saldo', value: formatIDR(balance), color: 'bg-blue-500', icon: DollarSign },
+          { title: 'Pemasukan (Bulan ini)', value: formatIDR(income), color: 'bg-green-500', icon: Plus },
+          { title: 'Pengeluaran (Bulan ini)', value: formatIDR(expense), color: 'bg-red-500', icon: Trash2 },
+          { title: 'Total Tabungan', value: formatIDR(totalSavings), color: 'bg-purple-500', icon: Target },
+        ].map((stat, i) => (
+          <div key={i} className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center space-x-4">
+            <div className={`${stat.color} p-3 rounded-lg text-white`}><stat.icon size={24} /></div>
+            <div>
+              <p className="text-sm text-gray-500 dark:text-gray-400">{stat.title}</p>
+              <h3 className="text-xl font-bold">{stat.value}</h3>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Chart */}
+        <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 lg:col-span-2">
+          <h3 className="text-lg font-bold mb-4">Grafik Pengeluaran Harian (Bulan Ini)</h3>
+          <div className="h-48 flex items-end space-x-1 sm:space-x-2">
+            {chartData.map((d, i) => (
+              <div key={i} className="flex-1 flex flex-col justify-end group relative" title={`Tgl ${d.day}: ${formatIDR(d.expense)}`}>
+                <div 
+                  className="w-full bg-blue-500 rounded-t-sm opacity-80 group-hover:opacity-100 transition-all" 
+                  style={{ height: `${(d.expense / maxChartVal) * 100}%`, minHeight: d.expense > 0 ? '4px' : '0' }}
+                ></div>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-between mt-2 text-xs text-gray-500">
+            <span>1</span>
+            <span>15</span>
+            <span>{daysInMonth}</span>
+          </div>
+        </div>
+
+        {/* Budget & Alerts */}
+        <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col space-y-4">
+          <div>
+            <h3 className="text-lg font-bold mb-2">Anggaran Bulanan</h3>
+            <div className="flex justify-between text-sm mb-1">
+              <span>{formatIDR(expense)}</span>
+              <span>{formatIDR(budget)}</span>
+            </div>
+            <div className="w-full bg-gray-200 rounded-full h-2.5 dark:bg-gray-700 overflow-hidden">
